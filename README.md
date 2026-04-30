@@ -1,37 +1,100 @@
-# BigDataFlink
-Анализ больших данных - лабораторная работа №3 - Streaming processing с помощью Flink
+# Лабораторная работа №3 – Потоковая обработка с Apache Flink
 
-Одним из самых популярных фреймворков для работы со streaming processing является Apache Flink. Apache Flink - мощный фреймворк, который предлагает широкий набор функциональности для простого написания streaming processing.
+В этой работе реализована потоковая обработка данных с помощью Apache Flink: данные читаются из CSV-файлов, отправляются в Apache Kafka в формате JSON, затем Flink преобразует их в модель «снежинка» и сохраняет в PostgreSQL.
 
-Что необходимо сделать? 
+## 1. Структура проекта
 
-Необходимо реализовать потоковую обработку данных с помощью Flink, который читает топик Kafka, трансформирует данные в режиме streaming в модель звезда и пишет результат в PostgreSQL. Данные в Kafka-топиках хранятся в формате json. Данные в топик kafka нужно отправлять самостоятельно, эмулируя источник данных.
+- source_data/ – исходные CSV-файлы (10 штук по 1000 строк, всего 10 000 записей)
+- generator/ – Python-скрипт, который построчно отправляет CSV-строки в Kafka (в формате JSON)
+- flink-job/ – Maven-проект с Flink-джобой, читающей из Kafka и пишущей в PostgreSQL
+- docker-compose.yml – конфигурация всех сервисов
 
-Какие данные отправляются в Kafka?
- - Каждое сообщение в Kafka-топике - это строчка из csv файлов, преобразованная в формат json.
+## 2. Необходимые инструменты
 
-Какие данные отправляются в PostgreSQL?
- - Трансформированные данные в модель данных звезда.
+- Docker Desktop
+- Java 11 (через Homebrew: `brew install openjdk@11`)
+- Apache Maven (через Homebrew: `brew install maven`)
+- DBeaver для проверки данных в PostgreSQL
 
-![Лабораторная работа №3](https://github.com/user-attachments/assets/d3c1544d-3fe6-4c15-b673-9aa5d27dbd76)
+## 3. Как запустить
 
+### 3.1. Сборка Flink-джобы
 
-Алгоритм:
+cd flink-job
+mvn clean package
 
-1. Клонируете к себе этот репозиторий.
-2. Устанавливаете инструмент для работы с запросами SQL (рекомендую DBeaver).
-3. Устанавливаете базу данных PostgreSQL (рекомендую установку через docker).
-4. Устанавливаете Apache Flink (рекомендую установку через Docker).
-5. Устанавливаете Apache Kafka (рекомендую установку через Docker).
-6. Скачиваете файлы с исходными данными mock_data( * ).csv, где ( * ) номера файлов. Всего 10 файлов, каждый по 1000 строк.
-7. Реализуете приложение, которое каждую строчку из исходных csv-файлов преобразует в json и отправляет в виде сообщения в Kafka-топик.
-8. Реализуете приложение на Flink, которое читает Kafka-топик, преобразует данные в модель звезда и сохраняет в PostgreSQL в режиме streaming.
-9. Проверяете конечные данные в PostgreSQL.
-10. Отправляете работу на проверку лаборантам.
+Если Maven использует не 11-ю Java, временно переключить:
 
-Что должно быть результатом работы?
+export JAVA_HOME="/opt/homebrew/opt/openjdk@11/libexec/openjdk.jdk/Contents/Home"
+export PATH="$JAVA_HOME/bin:$PATH"
+mvn clean package
 
-1. Репозиторий, в котором есть исходные данные mock_data().csv, где () номера файлов. Всего 10 файлов, каждый по 1000 строк.
-2. Файл docker-compose.yml с установкой PostgreSQL, Flink, Kafka и запуском приложения, которое из файлов mock_data(*).csv создает сообщения json в Kafka.
-3. Инструкция, как запускать Flink-джобу и приложение для отправки данных в Kafka для проверки лабораторной работы.
-4. Код Apache Flink для трансформации данных в режиме streaming.
+### 3.2. Запуск инфраструктуры
+
+Из корня проекта запустить все контейнеры:
+
+cd ..
+docker compose up -d
+
+Подождать около минуты, пока Kafka полностью стартует.
+
+### 3.3. Проверить, что топик создался
+
+docker exec bigdataflink-kafka-1 kafka-topics --bootstrap-server kafka:9092 --list
+
+Должен появиться топик `sales_data`.
+
+### 3.4. Дождаться отправки данных генератором
+
+Генератор автоматически начинает работу при старте контейнера. Проверить логи:
+
+docker logs bigdataflink-generator-1
+
+Дождаться, пока в логах не появится `All data sent.` или вывод не прекратится (отправлено ровно 10 000 сообщений).
+
+### 3.5. Запустить Flink-джобу
+
+docker cp flink-job/target/flink-streaming-lab3-1.0.jar bigdataflink-jobmanager-1:/opt/flink/
+docker exec -it bigdataflink-jobmanager-1 /opt/flink/bin/flink run -c com.lab3.FlinkStreamingJob /opt/flink/flink-streaming-lab3-1.0.jar
+
+После появления в терминале `Job has been submitted with JobID ...` джоба начнёт обработку.
+
+## 4. Как проверить результат
+
+Подключиться к PostgreSQL через DBeaver:
+- Хост: `localhost`
+- Порт: `5432`
+- База данных: `flinkdb`
+- Пользователь: `flinkuser`
+- Пароль: `flinkpass`
+
+Выполнить запросы:
+
+-- количество фактов
+SELECT count(*) FROM sales_fact;   -- ожидаем ровно 10000
+
+-- цены не нулевые
+SELECT sale_id, total_price FROM sales_fact LIMIT 5;
+
+-- целостность связей (каждый запрос должен вернуть 0)
+SELECT count(*) FROM sales_fact f
+LEFT JOIN dim_customer c ON f.customer_id = c.customer_id
+WHERE c.customer_id IS NULL;
+
+SELECT count(*) FROM sales_fact f
+LEFT JOIN dim_seller s ON f.seller_id = s.seller_id
+WHERE s.seller_id IS NULL;
+
+SELECT count(*) FROM sales_fact f
+LEFT JOIN dim_product p ON f.product_id = p.product_id
+WHERE p.product_id IS NULL;
+
+## 5. Дополнительно
+
+- Все контейнеры можно остановить командой:
+docker compose down
+
+- Если нужно полностью очистить данные (удалить тома):
+docker compose down -v
+
+- Flink Web UI доступен по адресу [http://localhost:8081](http://localhost:8081)
